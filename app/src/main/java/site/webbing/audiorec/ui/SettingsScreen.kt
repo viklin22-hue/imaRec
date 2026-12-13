@@ -231,6 +231,44 @@ fun SettingsScreen(
                 }
             }
 
+            // ── 卡片 1.2：本地存储与 Syncthing 同步 ──
+            SettingsCard(
+                title = "本地存储与同步（Music/imaRec）",
+                description = "开启后，录音结束自动移入手机公共目录 Music/imaRec 并删除私有临时文件（手机只存 1 份，不占双倍空间），便于 Syncthing-Fork 直接同步到电脑本地转写。",
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 16.dp),
+                    ) {
+                        Text(
+                            text = "保存到公共目录 Music/imaRec",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            text = if (config.saveToPublicMusic) {
+                                "已开启：新录音仅保存在 Music/imaRec"
+                            } else {
+                                "已关闭：新录音保存在应用私有目录"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = config.saveToPublicMusic,
+                        onCheckedChange = { enabled ->
+                            settings.update { it.copy(saveToPublicMusic = enabled) }
+                        },
+                    )
+                }
+            }
+
             // ── 卡片 1.5：IMA 上传模式与语音转写 ──
             SettingsCard(
                 title = "IMA 上传模式与语音转写",

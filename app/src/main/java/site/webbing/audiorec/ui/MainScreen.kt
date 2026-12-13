@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
@@ -55,6 +56,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
@@ -108,6 +110,7 @@ fun MainScreen(
     onRecordButtonClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onRecordingClick: (RecordingFile) -> Unit,
+    onRecordingRenameNote: (RecordingFile, String) -> Unit,
     onRecordingDelete: (RecordingFile) -> Unit,
     onRecordingSaveAs: (RecordingFile) -> Unit,
     onRecordingReupload: (RecordingFile) -> Unit,
@@ -120,6 +123,7 @@ fun MainScreen(
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var menuRecording by remember { mutableStateOf<RecordingFile?>(null) }
+    var pendingRenameNote by remember { mutableStateOf<RecordingFile?>(null) }
     var pendingDelete by remember { mutableStateOf<RecordingFile?>(null) }
     var pendingRemoveFolder by remember { mutableStateOf<FolderOption?>(null) }
     var showAddFolderDialog by remember { mutableStateOf(false) }
@@ -149,6 +153,19 @@ fun MainScreen(
                 supportingContent = { Text("选择操作") },
             )
             HorizontalDivider()
+            ListItem(
+                headlineContent = {
+                    Text(if (recording.noteLabel.isNotBlank()) "修改备注" else "添加备注")
+                },
+                supportingContent = { Text("备注会写入文件名，方便手机与电脑端直观识别内容") },
+                leadingContent = {
+                    Icon(Icons.Default.Edit, contentDescription = null)
+                },
+                modifier = Modifier.clickable {
+                    pendingRenameNote = recording
+                    menuRecording = null
+                },
+            )
             // 导入 ima：调起系统分享面板，把录音分享给目标 APP（如 IMA）。
             // 用户在分享面板点击任意 APP 图标后，文件卡片右上角会显示黄色对勾（已分享）。
             ListItem(
@@ -214,6 +231,41 @@ fun MainScreen(
             )
             Spacer(Modifier.height(8.dp))
         }
+    }
+
+    // 添加/修改备注弹窗
+    if (pendingRenameNote != null) {
+        val recording = pendingRenameNote!!
+        var noteText by remember(recording.path) { mutableStateOf(recording.noteLabel) }
+        AlertDialog(
+            onDismissRequest = { pendingRenameNote = null },
+            title = { Text(if (recording.noteLabel.isNotBlank()) "修改录音备注" else "添加录音备注") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "输入简短主题（如「王总谈合作」），会写入文件名；留空则清除备注。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = noteText,
+                        onValueChange = { noteText = it },
+                        label = { Text("内容备注") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRecordingRenameNote(recording, noteText)
+                    pendingRenameNote = null
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRenameNote = null }) { Text("取消") }
+            },
+        )
     }
 
     // 删除确认弹窗
@@ -431,8 +483,9 @@ private fun RecordingRow(
                     tint = iconTint,
                 )
                 Column(modifier = Modifier.weight(1f)) {
+                    val displayTitle = recording.noteLabel.ifBlank { recording.name }
                     Text(
-                        text = recording.name,
+                        text = displayTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
