@@ -119,6 +119,7 @@ data class ImaConfig(
     val doubaoResourceId: String = DEFAULT_DOUBAO_RESOURCE_ID,
     val doubaoAppId: String = "",
     val doubaoAccessToken: String = "",
+    val saveToPublicMusic: Boolean = true,
 ) {
     /** 判断配置是否完整，可发起一次上传。 */
     val isConfigured: Boolean
@@ -310,6 +311,7 @@ class ImaSettings private constructor(context: Context) {
             ?: ImaConfig.DEFAULT_DOUBAO_RESOURCE_ID,
         doubaoAppId = prefs.getString(KEY_DOUBAO_APP_ID, "").orEmpty(),
         doubaoAccessToken = prefs.getString(KEY_DOUBAO_ACCESS_TOKEN, "").orEmpty(),
+        saveToPublicMusic = prefs.getBoolean(KEY_SAVE_TO_PUBLIC_MUSIC, true),
     )
 
     private fun save(config: ImaConfig) {
@@ -333,6 +335,7 @@ class ImaSettings private constructor(context: Context) {
             putString(KEY_DOUBAO_RESOURCE_ID, config.doubaoResourceId)
             putString(KEY_DOUBAO_APP_ID, config.doubaoAppId)
             putString(KEY_DOUBAO_ACCESS_TOKEN, config.doubaoAccessToken)
+            putBoolean(KEY_SAVE_TO_PUBLIC_MUSIC, config.saveToPublicMusic)
             apply()
         }
     }
@@ -391,5 +394,6 @@ class ImaSettings private constructor(context: Context) {
         private const val KEY_DOUBAO_RESOURCE_ID = "doubao_resource_id"
         private const val KEY_DOUBAO_APP_ID = "doubao_app_id"
         private const val KEY_DOUBAO_ACCESS_TOKEN = "doubao_access_token"
+        private const val KEY_SAVE_TO_PUBLIC_MUSIC = "save_to_public_music"
     }
 }

@@ -152,13 +152,17 @@ class MainActivity : ComponentActivity() {
      * 用户确认已导入成功则把文件标记为「已分享」（卡片右上角黄色对勾）。
      */
     private fun launchImportImaShare(recording: RecordingFile) {
-        val file = File(recording.path)
-        if (!file.exists() || !file.isFile) {
-            viewModel.showMessage("源文件不存在")
-            return
+        val contentUri = if (!recording.contentUri.isNullOrBlank()) {
+            android.net.Uri.parse(recording.contentUri)
+        } else {
+            val file = File(recording.path)
+            if (!file.exists() || !file.isFile) {
+                viewModel.showMessage("源文件不存在")
+                return
+            }
+            val authority = "$packageName.fileprovider"
+            FileProvider.getUriForFile(this, authority, file)
         }
-        val authority = "$packageName.fileprovider"
-        val contentUri = FileProvider.getUriForFile(this, authority, file)
 
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "audio/mp4"
@@ -231,6 +235,7 @@ private fun ImaRecApp(
             },
             onSettingsClick = { showSettings = true },
             onRecordingClick = viewModel::onRecordingClick,
+            onRecordingRenameNote = viewModel::renameRecordingNote,
             onRecordingDelete = viewModel::deleteRecording,
             onRecordingSaveAs = onSaveAsRequest,
             onRecordingReupload = viewModel::reuploadRecording,

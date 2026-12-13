@@ -48,6 +48,7 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
     private val recordings = MutableStateFlow<List<RecordingFile>>(emptyList())
     private val message = MutableStateFlow<String?>(null)
     private val audioPlayer = AudioPlayerController(
+        context = application,
         scope = viewModelScope,
         onError = { showMessage(it) },
     )
@@ -171,7 +172,34 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
             showMessage("录音中无法播放，请先结束录音")
             return
         }
-        audioPlayer.toggle(recording.path)
+        audioPlayer.toggle(recording.path, recording.contentUri)
+    }
+
+    /**
+     * 为指定录音添加或修改备注（同步重命名磁盘文件，便于手机和 3060 电脑端直观辨认内容）。
+     */
+    fun renameRecordingNote(recording: RecordingFile, newNote: String) {
+        if (PlaybackStateStore.status.value.activePath == recording.path) {
+            audioPlayer.stop()
+        }
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                fileManager.updateNoteLabel(recording, newNote)
+            }
+            if (updated == null) {
+                showMessage("更新备注失败")
+                return@launch
+            }
+            imaUploadStateStore.renameTrackedFile(recording.name, updated.name)
+            val cfg = imaSettings.config.value
+            refreshRecordingsFor(cfg.currentFolderId, cfg.activeFolders)
+            val tip = if (updated.noteLabel.isNotBlank()) {
+                "已更新备注为「${updated.noteLabel}」"
+            } else {
+                "已清除备注"
+            }
+            showMessage(tip)
+        }
     }
 
     /**
@@ -185,8 +213,7 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
         }
         viewModelScope.launch {
             val deleted = withContext(Dispatchers.IO) {
-                val file = File(recording.path)
-                file.exists() && file.delete()
+                fileManager.deleteRecording(recording)
             }
             val cfg = imaSettings.config.value
             refreshRecordingsFor(cfg.currentFolderId, cfg.activeFolders)
@@ -201,12 +228,14 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val context = getApplication<Application>()
             val result = withContext(Dispatchers.IO) {
-                val source = File(recording.path)
-                if (!source.exists()) return@withContext "源文件不存在"
+                val inputStream = fileManager.openInputStream(recording)
+                    ?: return@withContext "源文件不存在"
                 runCatching {
-                    context.contentResolver.openOutputStream(destinationUri)?.use { output ->
-                        source.inputStream().use { input -> input.copyTo(output) }
-                    } ?: return@withContext "保存失败"
+                    inputStream.use { input ->
+                        context.contentResolver.openOutputStream(destinationUri)?.use { output ->
+                            input.copyTo(output)
+                        } ?: return@withContext "保存失败"
+                    }
                     null
                 }.getOrElse { it.localizedMessage ?: "未知错误" }
             }
@@ -219,12 +248,16 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
      * 用于文件列表长按菜单中的「重新上传」操作。
      */
     fun reuploadRecording(recording: RecordingFile) {
-        val file = File(recording.path)
-        if (!file.exists()) {
-            showMessage("源文件不存在")
-            return
+        viewModelScope.launch {
+            val file = withContext(Dispatchers.IO) {
+                fileManager.resolveReadableFileForUpload(recording)
+            }
+            if (file == null || !file.exists()) {
+                showMessage("源文件不存在")
+                return@launch
+            }
+            ImaUploader.get(getApplication()).enqueueUpload(file)
         }
-        ImaUploader.get(getApplication()).enqueueUpload(file)
     }
 
     /**

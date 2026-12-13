@@ -93,6 +93,35 @@ class ImaUploadStateStore private constructor(context: Context) {
         prefs.edit().putStringSet(KEY_SHARED_FILES, updated).apply()
     }
 
+    /**
+     * 文件添加/修改备注导致重命名后，同步迁移上传成功（绿勾）与已分享（黄勾）标记，
+     * 避免改名后状态图标重置。
+     */
+    fun renameTrackedFile(oldName: String, newName: String) {
+        if (oldName == newName) return
+        val currentMap = _statusByFile.value
+        val existingStatus = currentMap[oldName]
+        if (existingStatus != null) {
+            val migrated = when (existingStatus) {
+                is ImaUploadStatus.Uploading -> existingStatus.copy(fileName = newName)
+                is ImaUploadStatus.Success -> ImaUploadStatus.Success(newName)
+                is ImaUploadStatus.Failed -> existingStatus.copy(fileName = newName)
+                ImaUploadStatus.Idle -> ImaUploadStatus.Idle
+            }
+            _statusByFile.value = (currentMap - oldName) + (newName to migrated)
+        }
+        val successSet = prefs.getStringSet(KEY_SUCCESS_FILES, emptySet()).orEmpty().toMutableSet()
+        if (successSet.remove(oldName)) {
+            successSet.add(newName)
+            prefs.edit().putStringSet(KEY_SUCCESS_FILES, successSet).apply()
+        }
+        if (oldName in _sharedFiles.value) {
+            val updatedShared = (_sharedFiles.value - oldName) + newName
+            _sharedFiles.value = updatedShared
+            prefs.edit().putStringSet(KEY_SHARED_FILES, updatedShared).apply()
+        }
+    }
+
     /** 从磁盘加载已成功上传的文件名，构造初始 statusByFile。 */
     private fun loadPersistedSuccesses(): Map<String, ImaUploadStatus> =
         prefs.getStringSet(KEY_SUCCESS_FILES, emptySet())

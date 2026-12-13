@@ -1,7 +1,9 @@
 package site.webbing.audiorec
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -11,6 +13,7 @@ import kotlinx.coroutines.launch
 private const val POSITION_TICK_MS = 200L
 
 class AudioPlayerController(
+    private val context: Context,
     private val scope: CoroutineScope,
     private val onError: (String) -> Unit,
 ) {
@@ -21,15 +24,15 @@ class AudioPlayerController(
     /**
      * 切换播放：未播放此文件则开始播放，正在播放则暂停，已暂停则继续。
      */
-    fun toggle(path: String) {
+    fun toggle(path: String, contentUri: String? = null) {
         when (val status = PlaybackStateStore.status.value) {
             is PlaybackStatus.Playing -> {
-                if (status.path == path) pause() else play(path)
+                if (status.path == path) pause() else play(path, contentUri)
             }
             is PlaybackStatus.Paused -> {
-                if (status.path == path) resume() else play(path)
+                if (status.path == path) resume() else play(path, contentUri)
             }
-            PlaybackStatus.Idle -> play(path)
+            PlaybackStatus.Idle -> play(path, contentUri)
         }
     }
 
@@ -48,7 +51,7 @@ class AudioPlayerController(
         stop()
     }
 
-    private fun play(path: String) {
+    private fun play(path: String, contentUri: String? = null) {
         stop()
 
         val player = MediaPlayer()
@@ -59,7 +62,13 @@ class AudioPlayerController(
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build(),
             )
-            player.setDataSource(path)
+            if (!contentUri.isNullOrBlank()) {
+                player.setDataSource(context, Uri.parse(contentUri))
+            } else if (path.startsWith("content://")) {
+                player.setDataSource(context, Uri.parse(path))
+            } else {
+                player.setDataSource(path)
+            }
             player.setOnPreparedListener {
                 it.start()
                 val duration = it.duration.coerceAtLeast(0)
