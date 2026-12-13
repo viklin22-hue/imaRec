@@ -731,9 +731,17 @@ class SegmentController(
         }
         if (file != null && file.exists() && file.length() > 0) {
             // 把文件名 folder 标签重写为灵感文件夹，同步本地列表归属与上传目标
-            val finalFile = fileManager.retagFolderId(file, inspirationFolderId)
-            // 灵感录音不受 10 秒限制，直接上传到灵感文件夹
-            uploader.enqueueUpload(finalFile, inspirationFolderId)
+            val retagged = fileManager.retagFolderId(file, inspirationFolderId)
+            val savePublic = imaSettings.config.value.saveToPublicMusic
+            scope.launch(Dispatchers.IO) {
+                val publishedFile = if (savePublic) {
+                    fileManager.publishToPublicMusic(retagged)
+                } else {
+                    retagged
+                }
+                // 灵感录音不受 10 秒限制，直接入队上传到灵感文件夹（未开自动上传时内部直接返回）
+                uploader.enqueueUpload(publishedFile, inspirationFolderId)
+            }
         }
         currentFile = null
     }
@@ -1228,11 +1236,16 @@ class SegmentController(
                 file
             }
             val durationMs = getSegmentDurationMs(finalFile)
+            val publishedFile = if (imaSettings.config.value.saveToPublicMusic) {
+                withContext(Dispatchers.IO) { fileManager.publishToPublicMusic(finalFile) }
+            } else {
+                finalFile
+            }
             if (!inspirationMode && durationMs < MIN_SEGMENT_DURATION_MS) {
                 // 普通模式：10 秒以内的片段保留到本地，但不上传。
                 // 覆盖手动停止、手动分段、自动分段、定时停止等所有产生文件的路径。
                 // 灵感模式不受此限制，无论时长都上传。
-                Log.d(TAG, "skip upload for short segment: ${finalFile.name} duration=${durationMs}ms")
+                Log.d(TAG, "skip upload for short segment: ${publishedFile.name} duration=${durationMs}ms")
                 Toast.makeText(
                     service,
                     "录音时长不足 10 秒，已保存但不上传",
@@ -1241,7 +1254,7 @@ class SegmentController(
             } else {
                 // 灵感模式上传到灵感文件夹；普通模式上传到当前 config 的当前选中文件夹
                 val uploadFolderId = if (inspirationMode) effectiveFolderId else null
-                uploader.enqueueUpload(finalFile, uploadFolderId)
+                uploader.enqueueUpload(publishedFile, uploadFolderId)
             }
         }
         currentFile = null
