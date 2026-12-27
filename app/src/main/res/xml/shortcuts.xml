@@ -1,0 +1,37 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="toggle_record"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_record"
+        android:shortcutShortLabel="@string/shortcut_toggle_record_short"
+        android:shortcutLongLabel="@string/shortcut_toggle_record_long">
+        <intent
+            android:action="site.webbing.audiorec.shortcut.TOGGLE_RECORD"
+            android:targetPackage="site.webbing.audiorec"
+            android:targetClass="site.webbing.audiorec.ShortcutActionActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="toggle_pause"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_pause"
+        android:shortcutShortLabel="@string/shortcut_toggle_pause_short"
+        android:shortcutLongLabel="@string/shortcut_toggle_pause_long">
+        <intent
+            android:action="site.webbing.audiorec.shortcut.TOGGLE_PAUSE"
+            android:targetPackage="site.webbing.audiorec"
+            android:targetClass="site.webbing.audiorec.ShortcutActionActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="inspiration"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_inspiration"
+        android:shortcutShortLabel="@string/shortcut_inspiration_short"
+        android:shortcutLongLabel="@string/shortcut_inspiration_long">
+        <intent
+            android:action="site.webbing.audiorec.shortcut.INSPIRATION"
+            android:targetPackage="site.webbing.audiorec"
+            android:targetClass="site.webbing.audiorec.ShortcutActionActivity" />
+    </shortcut>
+</shortcuts>
