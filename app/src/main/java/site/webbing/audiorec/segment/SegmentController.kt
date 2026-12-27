@@ -21,6 +21,8 @@ import site.webbing.audiorec.ImaSettings
 import site.webbing.audiorec.ImaUploader
 import site.webbing.audiorec.InspirationModeStore
 import site.webbing.audiorec.PauseGroupSegmentStore
+import site.webbing.audiorec.PendingNoteUploadManager
+import site.webbing.audiorec.RecordingFile
 import site.webbing.audiorec.RecordingFileManager
 import site.webbing.audiorec.RecordingService
 import site.webbing.audiorec.RecordingStatus
@@ -28,7 +30,6 @@ import site.webbing.audiorec.RecordingStateStore
 import site.webbing.audiorec.segment.conditions.SilenceSustainCondition
 import site.webbing.audiorec.segment.conditions.StepCountStartCondition
 import java.io.File
-import java.util.Calendar
 
 /**
  * 自动分段协调器：串联录音引擎、分贝采样、规则引擎、文件管理与上传触发。
@@ -81,6 +82,8 @@ class SegmentController(
     private var segmentStartMs = 0L
     private var segmentIndex = 0
     private var currentFile: File? = null
+    private var currentSegmentFolderId: String = ""
+    private var currentSegmentGeoLabel: String = ""
     private var lastEndReason: String? = null
 
     /** 当前片段累计实际录音时长（不含暂停间隔），用于触发上传时长限制的分段。 */
@@ -230,6 +233,15 @@ class SegmentController(
     fun startSession() {
         if (phase != Phase.Idle) return
         val config = settings.config.value
+        if (config.isInQuietPeriod()) {
+            Toast.makeText(
+                service,
+                "当前处于禁用录音时段（${config.quietPeriodLabel()}），暂不可开始录音",
+                Toast.LENGTH_SHORT,
+            ).show()
+            publishStatus(RecordingStatus.Idle)
+            return
+        }
         silencePauseEnabled = config.silencePauseEnabled
         stepResumeEnabled = config.stepStartEnabled
         // 任一开关开启即构建引擎；引擎内部按各自开关注册对应条件
@@ -241,12 +253,8 @@ class SegmentController(
         // 步数传感器仅在"移动时继续"开启时启动，避免无用功耗
         if (stepResumeEnabled) stepProvider.start()
         startNewSegment(reason = null)
-        // 定时停止：到达用户设定的时刻后自动结束会话（落盘并触发上传）
-        if (config.stopAtEnabled) {
-            startStopTimer(
-                computeStopTargetMs(config.stopAtHour, config.stopAtMinute, sessionStartMs),
-            )
-        }
+        // 启动禁用时段监听：进入设定禁用时段后自动保存并停止录音（支持运行时动态修改设置）
+        startQuietPeriodWatcher()
     }
 
     /**
@@ -446,6 +454,16 @@ class SegmentController(
      * 恢复时重置 [pauseGroupSegmentDone]=false，分组按钮恢复可用。
      */
     private suspend fun resumeRecording(file: File) {
+        val segCfg = settings.config.value
+        if (segCfg.isInQuietPeriod()) {
+            Toast.makeText(
+                service,
+                "当前处于禁用录音时段（${segCfg.quietPeriodLabel()}），已停止录音",
+                Toast.LENGTH_SHORT,
+            ).show()
+            stopSession(isManualStop = false)
+            return
+        }
         pauseSelectJob?.cancel()
         pauseSelectJob = null
         pauseTimerJob?.cancel()
@@ -720,6 +738,10 @@ class SegmentController(
     private fun finalizeInspirationSegment(inspirationFolderId: String) {
         val file = currentFile
         val recorder = mediaRecorder
+        val startMs = segmentStartMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val endMs = System.currentTimeMillis()
+        val geoLabel = currentSegmentGeoLabel
+        currentSegmentGeoLabel = ""
         try {
             recorder?.stop()
         } catch (e: RuntimeException) {
@@ -730,17 +752,27 @@ class SegmentController(
             mediaRecorder = null
         }
         if (file != null && file.exists() && file.length() > 0) {
-            // 把文件名 folder 标签重写为灵感文件夹，同步本地列表归属与上传目标
-            val retagged = fileManager.retagFolderId(file, inspirationFolderId)
+            val folderName = resolveFolderName(inspirationFolderId)
             val savePublic = imaSettings.config.value.saveToPublicMusic
-            scope.launch(Dispatchers.IO) {
-                val publishedFile = if (savePublic) {
-                    fileManager.publishToPublicMusic(retagged)
-                } else {
-                    retagged
+            scope.launch {
+                val published = withContext(Dispatchers.IO) {
+                    fileManager.finalizeRecordingFile(
+                        tempFile = file,
+                        startTimeMs = startMs,
+                        endTimeMs = endMs,
+                        folderId = inspirationFolderId,
+                        folderName = folderName,
+                        initialNote = geoLabel,
+                        saveToPublicMusic = savePublic,
+                    )
                 }
-                // 灵感录音不受 10 秒限制，直接入队上传到灵感文件夹（未开自动上传时内部直接返回）
-                uploader.enqueueUpload(publishedFile, inspirationFolderId)
+                dispatchFinalizedRecording(
+                    recording = published,
+                    targetFolderId = inspirationFolderId,
+                    folderName = folderName,
+                    skipUploadBecauseShort = false,
+                    isManualStop = false,
+                )
             }
         }
         currentFile = null
@@ -989,8 +1021,8 @@ class SegmentController(
         PauseGroupSegmentStore.update(false)
     }
 
-    /** 结束整个会话：落盘当前片段并上传，释放所有资源。 */
-    suspend fun stopSession() {
+    /** 结束整个会话：落盘当前片段并按规则进入上传/备注流程，释放所有资源。 */
+    suspend fun stopSession(isManualStop: Boolean = false) {
         samplingJob?.cancel()
         samplingJob = null
         stopTimerJob?.cancel()
@@ -1009,7 +1041,7 @@ class SegmentController(
         when (phase) {
             Phase.Recording, Phase.PausedForever, Phase.PausedTimed, Phase.PauseSelecting,
             is Phase.PausedInspiration ->
-                finalizeAndUploadCurrent()
+                finalizeAndUploadCurrent(isManualStop = isManualStop)
             Phase.Monitoring -> Unit // 间隔期无文件，无需上传
             Phase.Idle -> Unit
         }
@@ -1025,6 +1057,8 @@ class SegmentController(
         releaseWakeLock()
         phase = Phase.Idle
         currentFile = null
+        currentSegmentFolderId = ""
+        currentSegmentGeoLabel = ""
         AudioLevelStore.reset()
         SegmentStateStore.update(null)
         publishStatus(RecordingStatus.Idle)
@@ -1034,14 +1068,17 @@ class SegmentController(
 
     /** 开始一个新片段：创建文件、启动 MediaRecorder、进入 Recording 阶段。 */
     private fun startNewSegment(reason: String?) {
+        val segCfg = settings.config.value
+        if (segCfg.isInQuietPeriod()) {
+            scope.launch { stopSession(isManualStop = false) }
+            return
+        }
         lastEndReason = reason
-        // 取当前选中的文件夹 ID 嵌入文件名，作为后续列表过滤的归属标识。
-        // 未选择文件夹时为空串，文件名退化为无 _f 后缀格式，归类为「未分类」（上传到知识库根目录）。
         val folderId = imaSettings.config.value.currentFolderId
-        // 消费地理触发的地点备注：非空时文件名插入地点备注（地理触发格式），
-        // 空串时退化为原格式，保证非地理触发的录音文件名完全不变。
         val geoLabel = pendingGeoLabel
         pendingGeoLabel = ""
+        currentSegmentFolderId = folderId
+        currentSegmentGeoLabel = geoLabel
         val file = fileManager.createRecordingFile(folderId, geoLabel)
         val needsTranscript = imaSettings.config.value.uploadMode.needsTranscript
         val bitRate = if (needsTranscript) TRANSCRIPT_AUDIO_BIT_RATE else AUDIO_ONLY_BIT_RATE
@@ -1210,9 +1247,16 @@ class SegmentController(
      *                      5 秒倒计时到点这条路径传入；其他路径传 null 保持原文件名。
      *                      灵感模式下此参数被忽略，统一使用灵感文件夹 ID。
      */
-    private suspend fun finalizeAndUploadCurrent(retagFolderId: String? = null) {
+    private suspend fun finalizeAndUploadCurrent(
+        retagFolderId: String? = null,
+        isManualStop: Boolean = false,
+    ) {
         val file = currentFile
         val recorder = mediaRecorder
+        val startMs = segmentStartMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val endMs = System.currentTimeMillis()
+        val geoLabel = currentSegmentGeoLabel
+        currentSegmentGeoLabel = ""
         try {
             recorder?.stop()
         } catch (e: RuntimeException) {
@@ -1224,40 +1268,96 @@ class SegmentController(
             mediaRecorder = null
         }
         if (file != null && file.exists() && file.length() > 0) {
-            // 灵感模式下统一归到灵感文件夹；否则按调用方传入的 retagFolderId 重打标签
-            val effectiveFolderId = if (inspirationMode) {
-                imaSettings.config.value.inspirationFolderId
-            } else {
-                retagFolderId
+            val effectiveFolderId = when {
+                inspirationMode -> imaSettings.config.value.inspirationFolderId
+                retagFolderId != null -> retagFolderId
+                else -> currentSegmentFolderId
             }
-            val finalFile = if (effectiveFolderId != null) {
-                withContext(Dispatchers.IO) { fileManager.retagFolderId(file, effectiveFolderId) }
-            } else {
-                file
+            val folderName = resolveFolderName(effectiveFolderId)
+            val durationMs = getSegmentDurationMs(file)
+            val published = withContext(Dispatchers.IO) {
+                fileManager.finalizeRecordingFile(
+                    tempFile = file,
+                    startTimeMs = startMs,
+                    endTimeMs = endMs,
+                    folderId = effectiveFolderId,
+                    folderName = folderName,
+                    initialNote = geoLabel,
+                    saveToPublicMusic = imaSettings.config.value.saveToPublicMusic,
+                )
             }
-            val durationMs = getSegmentDurationMs(finalFile)
-            val publishedFile = if (imaSettings.config.value.saveToPublicMusic) {
-                withContext(Dispatchers.IO) { fileManager.publishToPublicMusic(finalFile) }
-            } else {
-                finalFile
-            }
-            if (!inspirationMode && durationMs < MIN_SEGMENT_DURATION_MS) {
-                // 普通模式：10 秒以内的片段保留到本地，但不上传。
-                // 覆盖手动停止、手动分段、自动分段、定时停止等所有产生文件的路径。
-                // 灵感模式不受此限制，无论时长都上传。
-                Log.d(TAG, "skip upload for short segment: ${publishedFile.name} duration=${durationMs}ms")
-                Toast.makeText(
-                    service,
-                    "录音时长不足 10 秒，已保存但不上传",
-                    Toast.LENGTH_SHORT,
-                ).show()
-            } else {
-                // 灵感模式上传到灵感文件夹；普通模式上传到当前 config 的当前选中文件夹
-                val uploadFolderId = if (inspirationMode) effectiveFolderId else null
-                uploader.enqueueUpload(publishedFile, uploadFolderId)
-            }
+            val skipUploadBecauseShort = !inspirationMode && durationMs < MIN_SEGMENT_DURATION_MS
+            dispatchFinalizedRecording(
+                recording = published,
+                targetFolderId = effectiveFolderId,
+                folderName = folderName,
+                skipUploadBecauseShort = skipUploadBecauseShort,
+                isManualStop = isManualStop,
+            )
         }
         currentFile = null
+    }
+
+    /**
+     * 录音落盘后的统一分发：
+     * - 自动上传开启且未开隐私模式：按设置进入「等待备注倒计时」或立即上传；
+     * - 隐私模式或关闭自动上传：仅在手动停止时弹出本地备注框（无倒计时、不上传），自动切段/禁用时段停止则静默保存。
+     */
+    private fun dispatchFinalizedRecording(
+        recording: RecordingFile,
+        targetFolderId: String,
+        folderName: String,
+        skipUploadBecauseShort: Boolean,
+        isManualStop: Boolean,
+    ) {
+        if (skipUploadBecauseShort) {
+            Log.d(TAG, "skip upload for short segment: ${recording.name}")
+            Toast.makeText(
+                service,
+                "录音时长不足 10 秒，已保存但不上传",
+                Toast.LENGTH_SHORT,
+            ).show()
+            if (isManualStop) {
+                PendingNoteUploadManager.get(service).enqueueLocalNotePrompt(recording, folderName)
+            }
+            return
+        }
+
+        val cfg = imaSettings.config.value
+        val canAutoUpload = cfg.enabled && !cfg.privacyMode
+        if (canAutoUpload) {
+            val delaySeconds = cfg.uploadDelaySeconds
+            if (delaySeconds > 0) {
+                PendingNoteUploadManager.get(service).enqueuePendingUpload(
+                    recording = recording,
+                    overrideFolderId = targetFolderId,
+                    folderName = folderName,
+                    delaySeconds = delaySeconds,
+                )
+            } else {
+                scope.launch(Dispatchers.IO) {
+                    val uploadFile = fileManager.resolveReadableFileForUpload(recording)
+                    if (uploadFile != null && uploadFile.exists()) {
+                        uploader.enqueueUpload(uploadFile, overrideFolderId = targetFolderId, manual = false)
+                    }
+                }
+            }
+        } else {
+            if (isManualStop) {
+                PendingNoteUploadManager.get(service).enqueueLocalNotePrompt(recording, folderName)
+            }
+        }
+    }
+
+    private fun resolveFolderName(folderId: String): String {
+        val cfg = imaSettings.config.value
+        if (folderId.isBlank()) return RecordingFileManager.DEFAULT_FOLDER_LABEL
+        if (folderId == cfg.inspirationFolderId && cfg.inspirationFolderName.isNotBlank()) {
+            return cfg.inspirationFolderName
+        }
+        return cfg.activeFolders.firstOrNull { it.id == folderId }?.name?.takeIf { it.isNotBlank() }
+            ?: cfg.allFolders.firstOrNull { it.id == folderId }?.name?.takeIf { it.isNotBlank() }
+            ?: RecordingFileManager.DEFAULT_FOLDER_LABEL
     }
 
     /**
@@ -1290,41 +1390,25 @@ class SegmentController(
     private fun wallClockSegmentMs(): Long =
         if (segmentStartMs > 0) System.currentTimeMillis() - segmentStartMs else Long.MAX_VALUE
 
-    // ── 定时停止 ──
+    // ── 时间段禁用录音监听 ──
 
     /**
-     * 计算定时停止的目标时间戳。
-     *
-     * 以会话开始时刻 [sessionStartMs] 为基准，把今天的 [hour]:[minute] 作为候选；
-     * 若该时刻已不晚于会话开始（即今日的停止时间已过），则顺延到次日，
-     * 保证跨午夜场景下也能正确触发。
+     * 周期检查是否进入「时间段禁用录音」区间（每 30 秒检查一次最新设置）。
+     * 一旦进入禁用时段，自动保存当前片段并停止会话（不弹本地备注框，时段结束不自动重开）。
      */
-    private fun computeStopTargetMs(hour: Int, minute: Int, sessionStartMs: Long): Long {
-        val calendar = Calendar.getInstance()
-        calendar.set(Calendar.HOUR_OF_DAY, hour)
-        calendar.set(Calendar.MINUTE, minute)
-        calendar.set(Calendar.SECOND, 0)
-        calendar.set(Calendar.MILLISECOND, 0)
-        if (calendar.timeInMillis <= sessionStartMs) {
-            calendar.add(Calendar.DAY_OF_YEAR, 1)
-        }
-        return calendar.timeInMillis
-    }
-
-    /**
-     * 启动定时停止轮询：每隔 [STOP_CHECK_INTERVAL_MS] 检查一次当前时间是否到达目标。
-     *
-     * 录音期间持有 WakeLock，CPU 不会休眠，轮询可稳定触发；
-     * 到点后调用 [stopSession]，它内部会落盘当前片段并触发上传，
-     * 满足"先保存并上传再停止"的要求。
-     */
-    private fun startStopTimer(targetMs: Long) {
+    private fun startQuietPeriodWatcher() {
         stopTimerJob?.cancel()
         stopTimerJob = scope.launch {
             while (isActive && phase != Phase.Idle) {
                 delay(STOP_CHECK_INTERVAL_MS)
-                if (System.currentTimeMillis() >= targetMs) {
-                    stopSession()
+                val cfg = settings.config.value
+                if (cfg.isInQuietPeriod()) {
+                    Toast.makeText(
+                        service,
+                        "已进入禁用录音时段（${cfg.quietPeriodLabel()}），已自动保存并停止录音",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    stopSession(isManualStop = false)
                     break
                 }
             }

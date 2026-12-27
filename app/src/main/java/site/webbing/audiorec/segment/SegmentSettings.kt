@@ -47,12 +47,41 @@ data class SegmentConfig(
     val stepStartThreshold: Int = 20,
     val dbCalibrationOffset: Int = 90,
     val stopAtEnabled: Boolean = false,
-    val stopAtHour: Int = 18,
+    val stopAtHour: Int = 22,
     val stopAtMinute: Int = 0,
+    val quietEndHour: Int = 7,
+    val quietEndMinute: Int = 0,
     val pauseMinutesX: Int = 5,
     val pauseMinutesY: Int = 15,
     val pauseMinutesZ: Int = 30,
-)
+) {
+    /**
+     * 判断当前时间是否处于「时间段禁用录音」区间内（支持同日时段与跨午夜时段，如 22:00–07:00）。
+     * 开始与结束时刻相同时视为未构成有效区间，返回 false 以避免锁死录音。
+     */
+    fun isInQuietPeriod(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (!stopAtEnabled) return false
+        val startMin = stopAtHour * 60 + stopAtMinute
+        val endMin = quietEndHour * 60 + quietEndMinute
+        if (startMin == endMin) return false
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val nowMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        return if (startMin < endMin) {
+            nowMin in startMin until endMin
+        } else {
+            nowMin >= startMin || nowMin < endMin
+        }
+    }
+
+    /** 格式化禁用时段文本，如 `22:00–次日 07:00` 或 `12:00–14:00`。 */
+    fun quietPeriodLabel(): String {
+        val startStr = "%02d:%02d".format(stopAtHour, stopAtMinute)
+        val endStr = "%02d:%02d".format(quietEndHour, quietEndMinute)
+        val startMin = stopAtHour * 60 + stopAtMinute
+        val endMin = quietEndHour * 60 + quietEndMinute
+        return if (startMin > endMin) "$startStr–次日 $endStr" else "$startStr–$endStr"
+    }
+}
 
 /**
  * 基于 SharedPreferences 的分段配置存储，向 UI 暴露 [StateFlow]。
@@ -83,8 +112,10 @@ class SegmentSettings private constructor(context: Context) {
         stepStartThreshold = prefs.getInt(KEY_STEP_THRESHOLD, 20),
         dbCalibrationOffset = prefs.getInt(KEY_DB_OFFSET, 90),
         stopAtEnabled = prefs.getBoolean(KEY_STOP_AT_ENABLED, false),
-        stopAtHour = prefs.getInt(KEY_STOP_AT_HOUR, 18),
+        stopAtHour = prefs.getInt(KEY_STOP_AT_HOUR, 22),
         stopAtMinute = prefs.getInt(KEY_STOP_AT_MINUTE, 0),
+        quietEndHour = prefs.getInt(KEY_QUIET_END_HOUR, 7),
+        quietEndMinute = prefs.getInt(KEY_QUIET_END_MINUTE, 0),
         pauseMinutesX = prefs.getInt(KEY_PAUSE_MIN_X, 5),
         pauseMinutesY = prefs.getInt(KEY_PAUSE_MIN_Y, 15),
         pauseMinutesZ = prefs.getInt(KEY_PAUSE_MIN_Z, 30),
@@ -101,6 +132,8 @@ class SegmentSettings private constructor(context: Context) {
             putBoolean(KEY_STOP_AT_ENABLED, config.stopAtEnabled)
             putInt(KEY_STOP_AT_HOUR, config.stopAtHour)
             putInt(KEY_STOP_AT_MINUTE, config.stopAtMinute)
+            putInt(KEY_QUIET_END_HOUR, config.quietEndHour)
+            putInt(KEY_QUIET_END_MINUTE, config.quietEndMinute)
             putInt(KEY_PAUSE_MIN_X, config.pauseMinutesX)
             putInt(KEY_PAUSE_MIN_Y, config.pauseMinutesY)
             putInt(KEY_PAUSE_MIN_Z, config.pauseMinutesZ)
@@ -129,6 +162,8 @@ class SegmentSettings private constructor(context: Context) {
         private const val KEY_STOP_AT_ENABLED = "stop_at_enabled"
         private const val KEY_STOP_AT_HOUR = "stop_at_hour"
         private const val KEY_STOP_AT_MINUTE = "stop_at_minute"
+        private const val KEY_QUIET_END_HOUR = "quiet_end_hour"
+        private const val KEY_QUIET_END_MINUTE = "quiet_end_minute"
         private const val KEY_PAUSE_MIN_X = "pause_minutes_x"
         private const val KEY_PAUSE_MIN_Y = "pause_minutes_y"
         private const val KEY_PAUSE_MIN_Z = "pause_minutes_z"
