@@ -149,6 +149,14 @@ class RecordingService : Service() {
                 performHapticFeedback()
                 scope.launch { controller.manualSegment() }
             }
+            ACTION_SHORTCUT_INSPIRATION -> {
+                performHapticFeedback()
+                if (controller.isActive) {
+                    scope.launch { controller.manualSegment() }
+                } else {
+                    startRecording(startInInspiration = true)
+                }
+            }
             ACTION_SWITCH_KB -> {
                 performHapticFeedback()
                 controller.switchFolder()
@@ -202,7 +210,7 @@ class RecordingService : Service() {
         super.onDestroy()
     }
 
-    private fun startRecording() {
+    private fun startRecording(startInInspiration: Boolean = false) {
         val segCfg = SegmentSettings.get(this).config.value
         if (segCfg.isInQuietPeriod()) {
             abortForegroundStartIfIdle("当前处于禁用录音时段（${segCfg.quietPeriodLabel()}），暂不可开始录音")
@@ -216,7 +224,7 @@ class RecordingService : Service() {
             RECORDING_NOTIFICATION_ID,
             notificationHelper.buildRecordingNotification(RecordingStatus.Idle, mediaSession?.sessionToken),
         )
-        controller.startSession()
+        controller.startSession(startInInspiration = startInInspiration)
         startLockscreenRefresh()
         startConfigObserver()
         // 注册屏幕熄屏监听：用户按电源键熄屏时，若处于灵感模式则自动保存灵感
@@ -454,6 +462,8 @@ class RecordingService : Service() {
         const val ACTION_STOP_RECORDING = "site.webbing.audiorec.action.STOP_RECORDING"
         const val ACTION_TOGGLE_PAUSE = "site.webbing.audiorec.action.TOGGLE_PAUSE"
         const val ACTION_MANUAL_SEGMENT = "site.webbing.audiorec.action.MANUAL_SEGMENT"
+        /** AI 键 / 快捷方式触发灵感录音：未录音时直接以灵感模式开录，录音中则切换/保存灵感。 */
+        const val ACTION_SHORTCUT_INSPIRATION = "site.webbing.audiorec.action.SHORTCUT_INSPIRATION"
         const val ACTION_SWITCH_KB = "site.webbing.audiorec.action.SWITCH_KB"
         /** 地理触发：强制分段并开新录音（文件名带地点备注）。 */
         const val ACTION_GEO_TRIGGER_SEGMENT = "site.webbing.audiorec.action.GEO_TRIGGER_SEGMENT"
@@ -486,6 +496,17 @@ class RecordingService : Service() {
                 action = ACTION_TOGGLE_PAUSE
             }
             context.startService(intent)
+        }
+
+        fun triggerShortcutInspiration(context: Context) {
+            val intent = Intent(context, RecordingService::class.java).apply {
+                action = ACTION_SHORTCUT_INSPIRATION
+            }
+            if (RecordingStateStore.status.value is RecordingStatus.Idle) {
+                ContextCompat.startForegroundService(context, intent)
+            } else {
+                context.startService(intent)
+            }
         }
 
         /**
