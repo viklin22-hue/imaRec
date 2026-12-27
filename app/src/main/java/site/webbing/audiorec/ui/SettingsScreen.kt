@@ -42,6 +42,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -198,6 +199,14 @@ fun SettingsScreen(
                         settings.update { it.copy(enabled = enabled) }
                     },
                 )
+                if (config.enabled) {
+                    UploadDelaySelector(
+                        delaySeconds = config.uploadDelaySeconds,
+                        onSelect = { sec ->
+                            settings.update { it.copy(uploadDelaySeconds = sec) }
+                        },
+                    )
+                }
                 ConfigField(
                     label = "Client ID",
                     value = config.clientId,
@@ -416,20 +425,26 @@ fun SettingsScreen(
                 )
             }
 
-            // ── 卡片 7：定时停止 ──
+            // ── 卡片 7：时间段禁用录音 ──
             SettingsCard(
-                title = "定时停止",
-                description = "到达设定时刻后自动结束录音，当前片段会先保存并上传。",
+                title = "时间段禁用录音",
+                description = "在设定时间段内禁止开始或继续录音；正在录音时进入该时段会自动保存并停止，时段结束后仅解除限制，不会自动开始录音。",
             ) {
-                StopAtSection(
+                QuietPeriodSection(
                     enabled = segmentConfig.stopAtEnabled,
-                    hour = segmentConfig.stopAtHour,
-                    minute = segmentConfig.stopAtMinute,
+                    startHour = segmentConfig.stopAtHour,
+                    startMinute = segmentConfig.stopAtMinute,
+                    endHour = segmentConfig.quietEndHour,
+                    endMinute = segmentConfig.quietEndMinute,
+                    periodLabel = segmentConfig.quietPeriodLabel(),
                     onToggle = { enabled ->
                         segmentSettings.update { it.copy(stopAtEnabled = enabled) }
                     },
-                    onTimeSelected = { h, m ->
+                    onStartTimeSelected = { h, m ->
                         segmentSettings.update { it.copy(stopAtHour = h, stopAtMinute = m) }
+                    },
+                    onEndTimeSelected = { h, m ->
+                        segmentSettings.update { it.copy(quietEndHour = h, quietEndMinute = m) }
                     },
                 )
             }
@@ -690,22 +705,30 @@ private fun StepResumeSection(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun StopAtSection(
+private fun QuietPeriodSection(
     enabled: Boolean,
-    hour: Int,
-    minute: Int,
+    startHour: Int,
+    startMinute: Int,
+    endHour: Int,
+    endMinute: Int,
+    periodLabel: String,
     onToggle: (Boolean) -> Unit,
-    onTimeSelected: (Int, Int) -> Unit,
+    onStartTimeSelected: (Int, Int) -> Unit,
+    onEndTimeSelected: (Int, Int) -> Unit,
 ) {
-    androidx.compose.foundation.layout.Row(
+    Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Column(modifier = Modifier.padding(end = 16.dp)) {
-            Text(text = "启用定时停止", style = MaterialTheme.typography.bodyLarge)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 16.dp),
+        ) {
+            Text(text = "启用时间段禁用录音", style = MaterialTheme.typography.bodyLarge)
             Text(
-                text = "到点自动结束录音并保存上传",
+                text = "支持跨夜时段（如 22:00–次日 07:00）",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -715,40 +738,88 @@ private fun StopAtSection(
 
     if (!enabled) return
 
-    var showPicker by rememberSaveable { mutableStateOf(false) }
-    val timeText = String.format(Locale.getDefault(), "%02d:%02d", hour, minute)
+    var pickingStart by rememberSaveable { mutableStateOf(false) }
+    var pickingEnd by rememberSaveable { mutableStateOf(false) }
+    val startText = String.format(Locale.getDefault(), "%02d:%02d", startHour, startMinute)
+    val endText = String.format(Locale.getDefault(), "%02d:%02d", endHour, endMinute)
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = "停止时间",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        OutlinedButton(
-            onClick = { showPicker = true },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp),
-        ) {
-            Text(text = timeText, style = MaterialTheme.typography.titleLarge)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "开始时间",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = { pickingStart = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+            ) {
+                Text(text = startText, style = MaterialTheme.typography.titleLarge)
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "结束时间",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = { pickingEnd = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+            ) {
+                Text(text = endText, style = MaterialTheme.typography.titleLarge)
+            }
         }
     }
 
-    if (showPicker) {
+    val sameTime = startHour == endHour && startMinute == endMinute
+    Text(
+        text = if (sameTime) {
+            "提示：开始与结束时间相同，禁用时段暂不生效，请调整其中一个时间。"
+        } else {
+            "当前禁用时段：$periodLabel"
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (sameTime) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+    )
+
+    if (pickingStart) {
         ListTimePickerDialog(
-            initialHour = hour,
-            initialMinute = minute,
+            title = "选择禁用开始时间",
+            initialHour = startHour,
+            initialMinute = startMinute,
             onConfirm = { h, m ->
-                onTimeSelected(h, m)
-                showPicker = false
+                onStartTimeSelected(h, m)
+                pickingStart = false
             },
-            onDismiss = { showPicker = false },
+            onDismiss = { pickingStart = false },
+        )
+    }
+
+    if (pickingEnd) {
+        ListTimePickerDialog(
+            title = "选择禁用结束时间",
+            initialHour = endHour,
+            initialMinute = endMinute,
+            onConfirm = { h, m ->
+                onEndTimeSelected(h, m)
+                pickingEnd = false
+            },
+            onDismiss = { pickingEnd = false },
         )
     }
 }
 
 @Composable
 private fun ListTimePickerDialog(
+    title: String = "选择时间",
     initialHour: Int,
     initialMinute: Int,
     onConfirm: (Int, Int) -> Unit,
@@ -801,7 +872,7 @@ private fun ListTimePickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择停止时间") },
+        title = { Text(title) },
         text = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -921,6 +992,46 @@ private fun IntField(
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+@Composable
+private fun UploadDelaySelector(
+    delaySeconds: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val options = listOf(
+        0 to "关闭",
+        30 to "30秒",
+        60 to "60秒",
+        120 to "120秒",
+    )
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "上传前等待备注时长",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+        )
+        Text(
+            text = "录音结束后等待补充备注（弹窗输入时自动暂停倒计时，超时按默认名自动上传）；选「关闭」则立即上传。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { (sec, label) ->
+                FilterChip(
+                    selected = delaySeconds == sec,
+                    onClick = { onSelect(sec) },
+                    label = { Text(label) },
+                )
+            }
+        }
+    }
 }
 
 @Composable

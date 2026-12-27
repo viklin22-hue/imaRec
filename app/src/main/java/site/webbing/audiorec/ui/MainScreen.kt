@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Add
@@ -36,11 +37,14 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QuestionMark
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
@@ -56,11 +60,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -92,8 +98,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import site.webbing.audiorec.FolderOption
 import site.webbing.audiorec.GeoTriggerRuntimeState
 import site.webbing.audiorec.ImaUploadStatus
+import site.webbing.audiorec.PendingNoteTask
 import site.webbing.audiorec.PlaybackStatus
 import site.webbing.audiorec.RecordingFile
+import site.webbing.audiorec.RecordingFileManager
 import site.webbing.audiorec.RecordingStatus
 import site.webbing.audiorec.RecordingUiState
 import site.webbing.audiorec.activePath
@@ -109,12 +117,18 @@ fun MainScreen(
     uiState: RecordingUiState,
     onRecordButtonClick: () -> Unit,
     onSettingsClick: () -> Unit,
+    onPrivacyModeToggle: () -> Unit,
     onRecordingClick: (RecordingFile) -> Unit,
     onRecordingRenameNote: (RecordingFile, String) -> Unit,
     onRecordingDelete: (RecordingFile) -> Unit,
     onRecordingSaveAs: (RecordingFile) -> Unit,
     onRecordingReupload: (RecordingFile) -> Unit,
     onRecordingImportIma: (RecordingFile) -> Unit,
+    onOpenPendingNoteDialog: (String) -> Unit,
+    onPausePendingNoteCountdown: (String) -> Unit,
+    onSubmitPendingNote: (String, String) -> Unit,
+    onUploadPendingNoteNow: (String) -> Unit,
+    onDismissPendingNoteDialog: (String) -> Unit,
     onMessageShown: () -> Unit,
     onFolderSelected: (String) -> Unit,
     onFolderAdd: (FolderOption) -> Unit,
@@ -233,17 +247,36 @@ fun MainScreen(
         }
     }
 
+    // 录音结束后的待备注弹窗（自动上传倒计时暂停 / 隐私或本地模式手动停录备注）
+    uiState.activePendingNoteTask?.let { task ->
+        PendingNoteDialog(
+            task = task,
+            onDialogOpened = {
+                if (task.willAutoUpload) {
+                    onPausePendingNoteCountdown(task.id)
+                }
+            },
+            onSubmit = { note -> onSubmitPendingNote(task.id, note) },
+            onUploadNow = { onUploadPendingNoteNow(task.id) },
+            onDismiss = { onDismissPendingNoteDialog(task.id) },
+        )
+    }
+
     // 添加/修改备注弹窗
     if (pendingRenameNote != null) {
         val recording = pendingRenameNote!!
         var noteText by remember(recording.path) { mutableStateOf(recording.noteLabel) }
+        val fallbackFolder = uiState.activeFolders.firstOrNull { it.id == recording.folderId }?.name
+            ?: uiState.allFolders.firstOrNull { it.id == recording.folderId }?.name
+            ?: RecordingFileManager.DEFAULT_FOLDER_LABEL
+        val previewStem = RecordingFileManager.previewRenamedStem(recording.name, noteText, fallbackFolder)
         AlertDialog(
             onDismissRequest = { pendingRenameNote = null },
             title = { Text(if (recording.noteLabel.isNotBlank()) "修改录音备注" else "添加录音备注") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "输入简短主题（如「王总谈合作」），会写入文件名；留空则清除备注。",
+                        text = "输入简短主题（如「王总谈合作」），会写入文件名；留空则恢复默认分类名。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -253,6 +286,13 @@ fun MainScreen(
                         label = { Text("内容备注") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "预览：$previewStem",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             },
@@ -337,6 +377,21 @@ fun MainScreen(
                     )
                 },
                 actions = {
+                    IconButton(onClick = onPrivacyModeToggle) {
+                        Icon(
+                            imageVector = if (uiState.privacyMode) {
+                                Icons.Default.Lock
+                            } else {
+                                Icons.Default.LockOpen
+                            },
+                            contentDescription = if (uiState.privacyMode) "关闭隐私模式" else "开启隐私模式",
+                            tint = if (uiState.privacyMode) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                     IconButton(onClick = onSettingsClick) {
                         Icon(
                             imageVector = Icons.Default.Settings,
@@ -356,19 +411,149 @@ fun MainScreen(
             )
         },
     ) { innerPadding ->
-        RecordingList(
-            recordings = uiState.recordings,
-            playback = uiState.playback,
-            playbackEnabled = !uiState.isRecording,
-            uploadStatusByFile = uiState.uploadStatusByFile,
-            sharedFiles = uiState.sharedFiles,
-            onRecordingClick = onRecordingClick,
-            onRecordingLongClick = { menuRecording = it },
+        val pendingTasksByFile = remember(uiState.pendingNoteTasks) {
+            uiState.pendingNoteTasks.associateBy { it.recording.name }
+        }
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-        )
+        ) {
+            if (uiState.privacyMode) {
+                PrivacyModeBanner(onTurnOff = onPrivacyModeToggle)
+            }
+            RecordingList(
+                recordings = uiState.recordings,
+                playback = uiState.playback,
+                playbackEnabled = !uiState.isRecording,
+                uploadStatusByFile = uiState.uploadStatusByFile,
+                sharedFiles = uiState.sharedFiles,
+                pendingTasksByFile = pendingTasksByFile,
+                onRecordingClick = onRecordingClick,
+                onRecordingLongClick = { menuRecording = it },
+                onOpenPendingNoteDialog = onOpenPendingNoteDialog,
+                onUploadPendingNoteNow = onUploadPendingNoteNow,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            )
+        }
     }
+}
+
+@Composable
+private fun PrivacyModeBanner(onTurnOff: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Lock,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = "隐私模式已开启：新录音仅存本地，不自动上传",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onTurnOff,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    text = "关闭",
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingNoteDialog(
+    task: PendingNoteTask,
+    onDialogOpened: () -> Unit,
+    onSubmit: (String) -> Unit,
+    onUploadNow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var noteText by remember(task.id) { mutableStateOf(task.recording.noteLabel) }
+    val previewStem = RecordingFileManager.previewRenamedStem(
+        oldName = task.recording.name,
+        newNote = noteText,
+        fallbackFolderName = task.folderName,
+    )
+
+    LaunchedEffect(task.id) {
+        onDialogOpened()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (task.willAutoUpload) "为录音添加备注" else "为本地录音添加备注")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (task.willAutoUpload) {
+                        "倒计时已自动暂停（原剩余 ${task.remainingSeconds} 秒）。输入备注后，本地文件、IMA 音频与文稿将统一使用此名称。"
+                    } else {
+                        "当前为本地保存模式（不上传 IMA）。填写备注将写入本地文件名，方便同步到电脑后快速识别。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    label = { Text("录音备注") },
+                    placeholder = { Text("如：温岭客户聊贴图报价") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "统一命名：$previewStem",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (task.willAutoUpload) {
+                    OutlinedButton(
+                        onClick = onUploadNow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("不写备注，立即上传")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSubmit(noteText) }) {
+                Text(if (task.willAutoUpload) "保存并上传" else "保存备注")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (task.willAutoUpload) "稍后写" else "跳过")
+            }
+        },
+    )
 }
 
 @Composable
@@ -378,8 +563,11 @@ private fun RecordingList(
     playbackEnabled: Boolean,
     uploadStatusByFile: Map<String, ImaUploadStatus>,
     sharedFiles: Set<String>,
+    pendingTasksByFile: Map<String, PendingNoteTask>,
     onRecordingClick: (RecordingFile) -> Unit,
     onRecordingLongClick: (RecordingFile) -> Unit,
+    onOpenPendingNoteDialog: (String) -> Unit,
+    onUploadPendingNoteNow: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -417,8 +605,11 @@ private fun RecordingList(
                     enabled = playbackEnabled,
                     uploadStatus = uploadStatusByFile[recording.name],
                     isShared = recording.name in sharedFiles,
+                    pendingTask = pendingTasksByFile[recording.name],
                     onClick = { onRecordingClick(recording) },
                     onLongClick = { onRecordingLongClick(recording) },
+                    onOpenPendingNoteDialog = onOpenPendingNoteDialog,
+                    onUploadPendingNoteNow = onUploadPendingNoteNow,
                 )
             }
         }
@@ -433,8 +624,11 @@ private fun RecordingRow(
     enabled: Boolean,
     uploadStatus: ImaUploadStatus?,
     isShared: Boolean,
+    pendingTask: PendingNoteTask?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onOpenPendingNoteDialog: (String) -> Unit,
+    onUploadPendingNoteNow: (String) -> Unit,
 ) {
     val activePath = playback.activePath
     val isActive = activePath == recording.path
@@ -483,7 +677,12 @@ private fun RecordingRow(
                     tint = iconTint,
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    val displayTitle = recording.noteLabel.ifBlank { recording.name }
+                    val stem = recording.name.removeSuffix(".m4a")
+                    val displayTitle = if (RecordingFileManager.UNIFIED_STEM_REGEX.matches(stem)) {
+                        stem
+                    } else {
+                        recording.noteLabel.ifBlank { recording.name }
+                    }
                     Text(
                         text = displayTitle,
                         style = MaterialTheme.typography.titleMedium,
@@ -550,6 +749,51 @@ private fun RecordingRow(
                         contentDescription = statusContentDescription,
                         tint = statusTint,
                     )
+                }
+            }
+
+            if (pendingTask != null && pendingTask.willAutoUpload) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenPendingNoteDialog(pendingTask.id) },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (pendingTask.countdownPaused) {
+                                "等待写备注（倒计时已暂停）· 点此填写"
+                            } else {
+                                "${pendingTask.remainingSeconds}秒后自动上传 · 点此写备注"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { onUploadPendingNoteNow(pendingTask.id) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        ) {
+                            Text(
+                                text = "立即上传",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
             }
 
