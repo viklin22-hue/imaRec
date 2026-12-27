@@ -22,6 +22,8 @@
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <!-- 地理触发录音：读取照片解析 EXIF GPS（Android 13+） -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- 读取公共目录 Music/imaRec 中的历史音频（Android 13+，兼容重装后访问旧录音） -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <!-- 地理触发录音：访问照片 EXIF GPS（Android 10+，对齐 focus_mode_app：MediaStore URI 默认会做位置脱敏，需此权限 + MediaStore.setRequireOriginal 才能拿到原图） -->
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
     <!-- 地理触发录音：读取照片解析 EXIF GPS（Android 12 及以下） -->
@@ -43,7 +45,20 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- 系统快捷方式声明：供荣耀 AI 键与桌面长按直接调用录音功能 -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- 透明快捷指令中转页：响应 AI 键 / 桌面快捷方式，不打断当前界面 -->
+        <activity
+            android:name=".ShortcutActionActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.ImaRec.Translucent" />
 
         <service
             android:name=".RecordingService"
