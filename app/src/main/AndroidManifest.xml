@@ -37,6 +37,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.ImaRec">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -60,6 +61,11 @@
             android:name=".CalendarScanService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 上传前备注等待通知栏直接回复与立即上传广播接收器 -->
+        <receiver
+            android:name=".NotePromptReceiver"
+            android:exported="false" />
 
         <!-- FileProvider：用于通过系统分享面板把录音文件以 content:// Uri 分享给其它 APP -->
         <provider
