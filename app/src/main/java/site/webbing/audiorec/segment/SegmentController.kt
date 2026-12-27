@@ -230,7 +230,7 @@ class SegmentController(
     val isActive: Boolean get() = phase != Phase.Idle
 
     /** 会话开始：创建第一个片段并启动采样循环。幂等。 */
-    fun startSession() {
+    fun startSession(startInInspiration: Boolean = false) {
         if (phase != Phase.Idle) return
         val config = settings.config.value
         if (config.isInQuietPeriod()) {
@@ -253,6 +253,9 @@ class SegmentController(
         // 步数传感器仅在"移动时继续"开启时启动，避免无用功耗
         if (stepResumeEnabled) stepProvider.start()
         startNewSegment(reason = null)
+        if (startInInspiration && imaSettings.config.value.inspirationFolderId.isNotBlank() && phase == Phase.Recording) {
+            enterInspirationMode()
+        }
         // 启动禁用时段监听：进入设定禁用时段后自动保存并停止录音（支持运行时动态修改设置）
         startQuietPeriodWatcher()
     }
