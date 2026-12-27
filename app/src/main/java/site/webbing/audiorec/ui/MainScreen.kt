@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QuestionMark
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
@@ -53,6 +55,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +81,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -141,6 +145,29 @@ fun MainScreen(
     var pendingDelete by remember { mutableStateOf<RecordingFile?>(null) }
     var pendingRemoveFolder by remember { mutableStateOf<FolderOption?>(null) }
     var showAddFolderDialog by remember { mutableStateOf(false) }
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var onlyUnuploaded by rememberSaveable { mutableStateOf(false) }
+
+    val hasActiveFilter = searchQuery.isNotBlank() || onlyUnuploaded
+    val showSearchBar = searchExpanded || hasActiveFilter
+    val filteredRecordings = remember(
+        uiState.recordings,
+        searchQuery,
+        onlyUnuploaded,
+        uiState.uploadStatusByFile,
+    ) {
+        val q = searchQuery.trim()
+        uiState.recordings.filter { rec ->
+            val matchUpload = !onlyUnuploaded ||
+                uiState.uploadStatusByFile[rec.name] !is ImaUploadStatus.Success
+            if (!matchUpload) return@filter false
+            if (q.isEmpty()) return@filter true
+            rec.name.contains(q, ignoreCase = true) ||
+                rec.noteLabel.contains(q, ignoreCase = true) ||
+                rec.lastModifiedText().contains(q, ignoreCase = true)
+        }
+    }
 
     LaunchedEffect(uiState.message) {
         val message = uiState.message ?: return@LaunchedEffect
@@ -377,6 +404,29 @@ fun MainScreen(
                     )
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            if (showSearchBar && !hasActiveFilter) {
+                                searchExpanded = false
+                            } else if (showSearchBar) {
+                                searchQuery = ""
+                                onlyUnuploaded = false
+                                searchExpanded = false
+                            } else {
+                                searchExpanded = true
+                            }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = "搜索与筛选",
+                            tint = if (hasActiveFilter) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                     IconButton(onClick = onPrivacyModeToggle) {
                         Icon(
                             imageVector = if (uiState.privacyMode) {
@@ -422,8 +472,28 @@ fun MainScreen(
             if (uiState.privacyMode) {
                 PrivacyModeBanner(onTurnOff = onPrivacyModeToggle)
             }
+            if (showSearchBar) {
+                RecordingSearchFilterBar(
+                    query = searchQuery,
+                    onlyUnuploaded = onlyUnuploaded,
+                    shownCount = filteredRecordings.size,
+                    totalCount = uiState.recordings.size,
+                    onQueryChange = { searchQuery = it },
+                    onToggleOnlyUnuploaded = { onlyUnuploaded = !onlyUnuploaded },
+                    onClearAndClose = {
+                        searchQuery = ""
+                        onlyUnuploaded = false
+                        searchExpanded = false
+                    },
+                )
+            }
             RecordingList(
-                recordings = uiState.recordings,
+                recordings = filteredRecordings,
+                emptyMessage = if (hasActiveFilter && uiState.recordings.isNotEmpty()) {
+                    "没有匹配的录音\n可尝试修改关键词或关闭筛选"
+                } else {
+                    "还没有录音\n点击下方按钮开始第一段录音"
+                },
                 playback = uiState.playback,
                 playbackEnabled = !uiState.isRecording,
                 uploadStatusByFile = uiState.uploadStatusByFile,
@@ -557,8 +627,72 @@ private fun PendingNoteDialog(
 }
 
 @Composable
+private fun RecordingSearchFilterBar(
+    query: String,
+    onlyUnuploaded: Boolean,
+    shownCount: Int,
+    totalCount: Int,
+    onQueryChange: (String) -> Unit,
+    onToggleOnlyUnuploaded: () -> Unit,
+    onClearAndClose: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text("搜索备注或日期（如 12-27 / 客户）") },
+            leadingIcon = {
+                Icon(Icons.Default.Search, contentDescription = null)
+            },
+            trailingIcon = {
+                IconButton(
+                    onClick = {
+                        if (query.isNotEmpty()) onQueryChange("") else onClearAndClose()
+                    },
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "清除")
+                }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = onlyUnuploaded,
+                onClick = onToggleOnlyUnuploaded,
+                label = { Text("仅看未上传") },
+            )
+            Text(
+                text = "显示 $shownCount / $totalCount 条",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (query.isNotBlank() || onlyUnuploaded) {
+                TextButton(
+                    onClick = onClearAndClose,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text("重置")
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun RecordingList(
     recordings: List<RecordingFile>,
+    emptyMessage: String,
     playback: PlaybackStatus,
     playbackEnabled: Boolean,
     uploadStatusByFile: Map<String, ImaUploadStatus>,
@@ -586,7 +720,7 @@ private fun RecordingList(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "还没有录音\n点击下方按钮开始第一段录音",
+                text = emptyMessage,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -647,9 +781,9 @@ private fun RecordingRow(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
-                // 始终启用，保证录音时仍可长按出菜单（删除/重新上传/另存为）。
-                // 点击播放仍受 enabled 控制：录音时点击不触发播放，避免与录音音频焦点冲突。
-                onClick = { if (enabled) onClick() },
+                // 始终透传点击事件：未录音时直接播放；录音中（含暂停/监测态）交由 ViewModel 弹出
+                // 「录音中无法播放，请先结束录音」提示，避免点击后毫无反馈。
+                onClick = { onClick() },
                 onLongClick = {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                     onLongClick()

@@ -82,6 +82,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import site.webbing.audiorec.CalendarCapsuleConfig
 import site.webbing.audiorec.CalendarCapsuleSettings
 import site.webbing.audiorec.CalendarScanService
+import site.webbing.audiorec.ConfigBackupManager
 import site.webbing.audiorec.ExifGpsReader
 import site.webbing.audiorec.FolderOption
 import site.webbing.audiorec.GeoLocation
@@ -93,6 +94,7 @@ import site.webbing.audiorec.ImaSettings
 import site.webbing.audiorec.ImaUploadMode
 import site.webbing.audiorec.ImaUploader
 import site.webbing.audiorec.LocationTriggerService
+import site.webbing.audiorec.ParsedConfigBackup
 import site.webbing.audiorec.RecordingFile
 import site.webbing.audiorec.RecordingFileManager
 import site.webbing.audiorec.segment.SegmentConfig
@@ -505,7 +507,205 @@ fun SettingsScreen(
                     },
                 )
             }
+
+            // ── 卡片 10：配置备份与恢复 ──
+            SettingsCard(
+                title = "配置备份与恢复",
+                description = "将 IMA 凭证、文件夹标签、转写引擎、禁用时段、地理围栏与闪念胶囊全部设置导出为 JSON 文件，换机或重装后可一键恢复。",
+            ) {
+                ConfigBackupSection()
+            }
         }
+    }
+}
+
+@Composable
+private fun ConfigBackupSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showExportDialog by rememberSaveable { mutableStateOf(false) }
+    var exportIncludeSecrets by rememberSaveable { mutableStateOf(true) }
+    var pendingImport by remember { mutableStateOf<ParsedConfigBackup?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val json = ConfigBackupManager.exportToJson(
+                        context = context,
+                        includeSecrets = exportIncludeSecrets,
+                    )
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: error("无法写入目标文件")
+                }
+            }
+            val msg = if (result.isSuccess) {
+                if (exportIncludeSecrets) "完整配置已导出（含密钥，请妥善保管）" else "脱敏配置已导出（不含密钥）"
+            } else {
+                "导出失败：${result.exceptionOrNull()?.localizedMessage ?: "未知错误"}"
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val parsedResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                        ?: error("无法读取所选文件")
+                    ConfigBackupManager.parseBackupJson(text)
+                }
+            }
+            parsedResult.onSuccess { parsed ->
+                pendingImport = parsed
+            }.onFailure { err ->
+                Toast.makeText(
+                    context,
+                    "导入失败：${err.message ?: "无法解析配置文件"}",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        OutlinedButton(
+            onClick = { showExportDialog = true },
+            modifier = Modifier.weight(1f),
+        ) {
+            Text("导出配置")
+        }
+        OutlinedButton(
+            onClick = {
+                importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
+            modifier = Modifier.weight(1f),
+        ) {
+            Text("导入配置")
+        }
+    }
+
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("选择导出方式") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { exportIncludeSecrets = true },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = exportIncludeSecrets,
+                            onClick = { exportIncludeSecrets = true },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("完整备份（含密钥）", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "包含 IMA API Key、语音转写密钥，换机/重装可一键恢复，请勿发给他人。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { exportIncludeSecrets = false },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = !exportIncludeSecrets,
+                            onClick = { exportIncludeSecrets = false },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("脱敏导出（不含密钥）", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "自动清空所有 API Key 与 Token，适合分享配置模板。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExportDialog = false
+                        exportLauncher.launch(ConfigBackupManager.defaultBackupFileName())
+                    },
+                ) {
+                    Text("选择保存位置")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportDialog = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    pendingImport?.let { parsed ->
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text("确认导入配置") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "解析成功，即将恢复以下设置：",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    parsed.summaryLines.forEach { line ->
+                        Text(
+                            text = "• $line",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (parsed.hadBackgroundServicesEnabled) {
+                        Text(
+                            text = "注：为避免新机缺少定位/日历权限报错，地理围栏与闪念胶囊导入后默认关闭总开关，请按需手动开启。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        ConfigBackupManager.applyBackup(context, parsed)
+                        pendingImport = null
+                        Toast.makeText(context, "配置已导入并生效", Toast.LENGTH_LONG).show()
+                    },
+                ) {
+                    Text("确认覆盖导入")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 }
 
