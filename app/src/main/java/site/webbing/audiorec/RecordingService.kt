@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.widget.Toast
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -130,10 +131,19 @@ class RecordingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START_RECORDING -> startRecording()
-            ACTION_STOP_RECORDING -> stopRecording()
+            ACTION_STOP_RECORDING -> stopRecording(isManualStop = true)
             ACTION_TOGGLE_PAUSE -> {
-                performHapticFeedback()
-                controller.togglePause()
+                val segCfg = SegmentSettings.get(this).config.value
+                if (RecordingStateStore.status.value is RecordingStatus.Paused && segCfg.isInQuietPeriod()) {
+                    Toast.makeText(
+                        this,
+                        "当前处于禁用录音时段（${segCfg.quietPeriodLabel()}），暂不可继续录音",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    performHapticFeedback()
+                    controller.togglePause()
+                }
             }
             ACTION_MANUAL_SEGMENT -> {
                 performHapticFeedback()
@@ -144,21 +154,26 @@ class RecordingService : Service() {
                 controller.switchFolder()
             }
             ACTION_GEO_TRIGGER_SEGMENT -> {
-                val label = intent.getStringExtra(EXTRA_GEO_LABEL) ?: ""
-                if (controller.isActive) {
-                    // 任何活跃状态（Recording/Paused/Monitoring）都强制分段+开新段带 label
-                    scope.launch { controller.forceSegmentByGeoTrigger(label) }
+                val segCfg = SegmentSettings.get(this).config.value
+                if (segCfg.isInQuietPeriod()) {
+                    abortForegroundStartIfIdle("当前处于禁用录音时段（${segCfg.quietPeriodLabel()}），已忽略自动录音")
                 } else {
-                    // Idle 态：设置 label 后启动新录音会话，文件名带 label
-                    controller.setPendingGeoLabel(label)
-                    startRecording()
+                    val label = intent.getStringExtra(EXTRA_GEO_LABEL) ?: ""
+                    if (controller.isActive) {
+                        // 任何活跃状态（Recording/Paused/Monitoring）都强制分段+开新段带 label
+                        scope.launch { controller.forceSegmentByGeoTrigger(label) }
+                    } else {
+                        // Idle 态：设置 label 后启动新录音会话，文件名带 label
+                        controller.setPendingGeoLabel(label)
+                        startRecording()
+                    }
                 }
             }
             ACTION_GEO_TRIGGER_STOP -> {
                 android.util.Log.i("GeoTriggerDebug", "RecordingService: ACTION_GEO_TRIGGER_STOP received, isActive=${controller.isActive}")
                 if (controller.isActive) {
                     android.util.Log.i("GeoTriggerDebug", "RecordingService: stopping recording due to geo leave")
-                    stopRecording()
+                    stopRecording(isManualStop = false)
                 } else {
                     android.util.Log.i("GeoTriggerDebug", "RecordingService: not recording, ignore geo stop")
                 }
@@ -188,6 +203,11 @@ class RecordingService : Service() {
     }
 
     private fun startRecording() {
+        val segCfg = SegmentSettings.get(this).config.value
+        if (segCfg.isInQuietPeriod()) {
+            abortForegroundStartIfIdle("当前处于禁用录音时段（${segCfg.quietPeriodLabel()}），暂不可开始录音")
+            return
+        }
         if (controller.isActive) return
         setupMediaSession()
         // 必须在 5s 内 startForeground，先用初始通知占位，
@@ -203,10 +223,26 @@ class RecordingService : Service() {
         registerScreenOffReceiver()
     }
 
-    private fun stopRecording() {
+    /**
+     * 经由 startForegroundService 拉起但被禁用时段拦截时，先满足 Android 8+ 5 秒内 startForeground
+     * 约束再安全停止，避免抛出 ForegroundServiceDidNotStartInTimeException。
+     */
+    private fun abortForegroundStartIfIdle(message: String) {
+        if (!controller.isActive) {
+            startForeground(
+                RECORDING_NOTIFICATION_ID,
+                notificationHelper.buildRecordingNotification(RecordingStatus.Idle, mediaSession?.sessionToken),
+            )
+            stopForegroundSafely()
+            stopSelf()
+        }
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun stopRecording(isManualStop: Boolean = true) {
         // 异步停止：文件 I/O（getSegmentDurationMs）在 IO 线程执行，不阻塞主线程
         // Controller 会在 stopSession 末尾 publish Idle，触发 onStatusUpdate 完成 stopForeground/stopSelf
-        scope.launch { controller.stopSession() }
+        scope.launch { controller.stopSession(isManualStop = isManualStop) }
     }
 
     private fun performHapticFeedback() {

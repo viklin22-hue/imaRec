@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import site.webbing.audiorec.segment.SegmentInfo
+import site.webbing.audiorec.segment.SegmentSettings
 import site.webbing.audiorec.segment.SegmentStateStore
 import java.io.File
 
@@ -33,6 +34,9 @@ data class RecordingUiState(
     val selectedFolderId: String = "",
     val allFolders: List<FolderOption> = emptyList(),
     val geoTrigger: GeoTriggerRuntimeState = GeoTriggerRuntimeState(),
+    val privacyMode: Boolean = false,
+    val pendingNoteTasks: List<PendingNoteTask> = emptyList(),
+    val activePendingNoteTask: PendingNoteTask? = null,
 ) {
     val isRecording: Boolean
         get() = recordingStatus !is RecordingStatus.Idle
@@ -53,7 +57,9 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
         onError = { showMessage(it) },
     )
     private val imaSettings = ImaSettings.get(application)
+    private val segmentSettings = SegmentSettings.get(application)
     private val imaUploadStateStore = ImaUploadStateStore.get(application)
+    private val pendingNoteManager = PendingNoteUploadManager.get(application)
 
     @Suppress("UNCHECKED_CAST")
     val uiState: StateFlow<RecordingUiState> = combine(
@@ -82,10 +88,20 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
                 activeFolders = cfg.activeFolders,
                 selectedFolderId = cfg.currentFolderId,
                 allFolders = cfg.allFolders,
+                privacyMode = cfg.privacyMode,
             )
         },
         GeoTriggerStateStore.state,
-    ) { state, geo -> state.copy(geoTrigger = geo) }.stateIn(
+        pendingNoteManager.tasks,
+        pendingNoteManager.activeDialogTaskId,
+    ) { state, geo, pendingTasks, activeDialogId ->
+        val activeTask = activeDialogId?.let { id -> pendingTasks.firstOrNull { it.id == id } }
+        state.copy(
+            geoTrigger = geo,
+            pendingNoteTasks = pendingTasks,
+            activePendingNoteTask = activeTask,
+        )
+    }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = RecordingUiState(recordings = recordings.value),
@@ -121,9 +137,22 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
                 refreshRecordingsFor(cfg.currentFolderId, cfg.activeFolders)
             }
         }
+
+        // 当上传前备注等待完成改名或新录音落盘时，自动刷新主页列表
+        viewModelScope.launch {
+            pendingNoteManager.recordingsChanged.collect {
+                val cfg = imaSettings.config.value
+                refreshRecordingsFor(cfg.currentFolderId, cfg.activeFolders)
+            }
+        }
     }
 
     fun startRecording() {
+        val segCfg = segmentSettings.config.value
+        if (segCfg.isInQuietPeriod()) {
+            showMessage("当前处于禁用录音时段（${segCfg.quietPeriodLabel()}），暂不可开始录音")
+            return
+        }
         audioPlayer.stop()
         RecordingService.start(getApplication())
     }
@@ -138,7 +167,47 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** 暂停/继续录音（仅在 Recording ↔ Paused 间切换，Monitoring 忽略）。 */
     fun togglePause() {
+        if (uiState.value.recordingStatus is RecordingStatus.Paused) {
+            val segCfg = segmentSettings.config.value
+            if (segCfg.isInQuietPeriod()) {
+                showMessage("当前处于禁用录音时段（${segCfg.quietPeriodLabel()}），暂不可继续录音")
+                return
+            }
+        }
         RecordingService.togglePause(getApplication())
+    }
+
+    /** 一键切换主页隐私模式（开启后新录音仅存本地，不自动上传 IMA）。 */
+    fun togglePrivacyMode() {
+        val next = !imaSettings.config.value.privacyMode
+        imaSettings.update { it.copy(privacyMode = next) }
+        showMessage(
+            if (next) {
+                "已开启隐私模式：新录音仅存本地，不自动上传"
+            } else {
+                "已关闭隐私模式"
+            },
+        )
+    }
+
+    fun openPendingNoteDialog(taskId: String) {
+        pendingNoteManager.openDialog(taskId)
+    }
+
+    fun pausePendingNoteCountdown(taskId: String) {
+        pendingNoteManager.pauseCountdown(taskId)
+    }
+
+    fun submitPendingNote(taskId: String, note: String) {
+        pendingNoteManager.submitNote(taskId, note)
+    }
+
+    fun uploadPendingNoteNow(taskId: String) {
+        pendingNoteManager.uploadNow(taskId, byTimeout = false)
+    }
+
+    fun dismissPendingNoteDialog(taskId: String) {
+        pendingNoteManager.dismissDialog(taskId)
     }
 
     /**
@@ -182,6 +251,7 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
         if (PlaybackStateStore.status.value.activePath == recording.path) {
             audioPlayer.stop()
         }
+        pendingNoteManager.cancelTaskForFile(recording.name)
         viewModelScope.launch {
             val updated = withContext(Dispatchers.IO) {
                 fileManager.updateNoteLabel(recording, newNote)
@@ -211,6 +281,7 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
         if (PlaybackStateStore.status.value.activePath == recording.path) {
             audioPlayer.stop()
         }
+        pendingNoteManager.cancelTaskForFile(recording.name)
         viewModelScope.launch {
             val deleted = withContext(Dispatchers.IO) {
                 fileManager.deleteRecording(recording)
@@ -245,9 +316,10 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
 
     /**
      * 重新上传指定录音文件到 IMA 知识库。
-     * 用于文件列表长按菜单中的「重新上传」操作。
+     * 用于文件列表长按菜单中的「重新上传」操作：无视自动上传开关与隐私模式，按该录音原归属文件夹上传。
      */
     fun reuploadRecording(recording: RecordingFile) {
+        pendingNoteManager.cancelTaskForFile(recording.name)
         viewModelScope.launch {
             val file = withContext(Dispatchers.IO) {
                 fileManager.resolveReadableFileForUpload(recording)
@@ -256,7 +328,11 @@ class RecordingViewModel(application: Application) : AndroidViewModel(applicatio
                 showMessage("源文件不存在")
                 return@launch
             }
-            ImaUploader.get(getApplication()).enqueueUpload(file)
+            ImaUploader.get(getApplication()).enqueueUpload(
+                file = file,
+                overrideFolderId = recording.folderId,
+                manual = true,
+            )
         }
     }
 

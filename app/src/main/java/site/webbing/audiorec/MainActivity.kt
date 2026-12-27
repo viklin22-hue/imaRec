@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
         if (CalendarCapsuleSettings.get(this).config.value.enabled) {
             CalendarScanService.start(this)
         }
+        handlePendingNoteIntent(intent)
 
         setContent {
             ImaRecTheme {
@@ -103,14 +104,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePendingNoteIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
+        AppForegroundTracker.onResumed()
         viewModel.refreshRecordings()
         // 用户从系统分享面板返回本 APP：取出待确认文件，触发确认对话框。
         // 仅在确实发起了「导入 ima」分享后才会非空，正常进入/返回 APP 不受影响。
         val pending = pendingImportImaRecording
         pendingImportImaRecording = null
         viewModel.triggerShareConfirmIfNeeded(pending)
+    }
+
+    override fun onPause() {
+        AppForegroundTracker.onPaused()
+        super.onPause()
+    }
+
+    private fun handlePendingNoteIntent(intent: Intent?) {
+        val taskId = intent?.getStringExtra(EXTRA_PENDING_NOTE_TASK_ID)
+        if (!taskId.isNullOrBlank()) {
+            intent.removeExtra(EXTRA_PENDING_NOTE_TASK_ID)
+            viewModel.openPendingNoteDialog(taskId)
+        }
     }
 
     private fun startRecordingWithPermissions() {
@@ -180,6 +201,10 @@ class MainActivity : ComponentActivity() {
     private fun hasPermission(permission: String): Boolean {
         return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
     }
+
+    companion object {
+        const val EXTRA_PENDING_NOTE_TASK_ID = "extra_pending_note_task_id"
+    }
 }
 
 @Composable
@@ -234,12 +259,18 @@ private fun ImaRecApp(
                 }
             },
             onSettingsClick = { showSettings = true },
+            onPrivacyModeToggle = viewModel::togglePrivacyMode,
             onRecordingClick = viewModel::onRecordingClick,
             onRecordingRenameNote = viewModel::renameRecordingNote,
             onRecordingDelete = viewModel::deleteRecording,
             onRecordingSaveAs = onSaveAsRequest,
             onRecordingReupload = viewModel::reuploadRecording,
             onRecordingImportIma = onImportImaRequest,
+            onOpenPendingNoteDialog = viewModel::openPendingNoteDialog,
+            onPausePendingNoteCountdown = viewModel::pausePendingNoteCountdown,
+            onSubmitPendingNote = viewModel::submitPendingNote,
+            onUploadPendingNoteNow = viewModel::uploadPendingNoteNow,
+            onDismissPendingNoteDialog = viewModel::dismissPendingNoteDialog,
             onMessageShown = viewModel::messageShown,
             onFolderSelected = viewModel::selectFolder,
             onFolderAdd = viewModel::addFolderAndSelect,

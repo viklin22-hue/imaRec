@@ -13,10 +13,12 @@ import android.support.v4.media.session.MediaSessionCompat
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 
 const val RECORDING_NOTIFICATION_ID = 1001
 private const val RECORDING_CHANNEL_ID = "recording_channel_v2"
 private const val LEGACY_CHANNEL_ID = "recording_channel"
+private const val NOTE_PROMPT_CHANNEL_ID = "pending_note_prompt_v1"
 
 /**
  * 录音通知构建器。
@@ -78,6 +80,112 @@ class NotificationHelper(private val context: Context) {
         }
 
         manager.createNotificationChannel(channel)
+
+        val noteChannel = NotificationChannel(
+            NOTE_PROMPT_CHANNEL_ID,
+            "录音备注提醒",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "录音结束自动上传前提醒补充备注，支持通知栏直接回复"
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setShowBadge(true)
+        }
+        manager.createNotificationChannel(noteChannel)
+    }
+
+    /**
+     * 发送「上传前等待备注」高优先级通知，支持：
+     * 1. 在通知栏直接输入备注并立即上传（RemoteInput Inline Reply）；
+     * 2. 点击「立即上传」跳过倒计时；
+     * 3. 点击通知本体进入 APP 弹出备注框并暂停倒计时。
+     */
+    fun showPendingNoteNotification(task: PendingNoteTask) {
+        if (task.notificationId <= 0) return
+        createChannel()
+
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_PENDING_NOTE_TASK_ID, task.id)
+        }
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            task.notificationId,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val remoteInput = RemoteInput.Builder(NotePromptReceiver.KEY_REPLY_NOTE)
+            .setLabel("输入录音备注（发送后立即上传）")
+            .build()
+        val replyIntent = Intent(context, NotePromptReceiver::class.java).apply {
+            action = NotePromptReceiver.ACTION_REPLY_NOTE
+            putExtra(NotePromptReceiver.EXTRA_TASK_ID, task.id)
+        }
+        val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_MUTABLE
+        } else {
+            0
+        }
+        val replyPendingIntent = PendingIntent.getBroadcast(
+            context,
+            task.notificationId * 10 + 1,
+            replyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag,
+        )
+        val replyAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_edit,
+            "填写备注",
+            replyPendingIntent,
+        )
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(false)
+            .build()
+
+        val uploadNowIntent = Intent(context, NotePromptReceiver::class.java).apply {
+            action = NotePromptReceiver.ACTION_UPLOAD_NOW
+            putExtra(NotePromptReceiver.EXTRA_TASK_ID, task.id)
+        }
+        val uploadNowPendingIntent = PendingIntent.getBroadcast(
+            context,
+            task.notificationId * 10 + 2,
+            uploadNowIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val uploadNowAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_upload,
+            "立即上传",
+            uploadNowPendingIntent,
+        ).build()
+
+        val displayStem = task.recording.name.removeSuffix(".m4a")
+        val notification = NotificationCompat.Builder(context, NOTE_PROMPT_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("录音已保存，${task.totalSeconds} 秒内可补充备注")
+            .setContentText("默认名：$displayStem")
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("默认名：$displayStem\n直接回复备注或点击进入填写，超时将自动上传。"),
+            )
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(contentIntent)
+            .addAction(replyAction)
+            .addAction(uploadNowAction)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(task.notificationId, notification)
+        } catch (_: SecurityException) {
+            // 未授予通知权限时静默忽略，列表卡片与弹窗仍正常工作
+        }
+    }
+
+    fun cancelPendingNoteNotification(notificationId: Int) {
+        if (notificationId <= 0) return
+        NotificationManagerCompat.from(context).cancel(notificationId)
     }
 
     /**

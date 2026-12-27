@@ -120,6 +120,8 @@ data class ImaConfig(
     val doubaoAppId: String = "",
     val doubaoAccessToken: String = "",
     val saveToPublicMusic: Boolean = true,
+    val privacyMode: Boolean = false,
+    val uploadDelaySeconds: Int = DEFAULT_UPLOAD_DELAY_SECONDS,
 ) {
     /** 判断配置是否完整，可发起一次上传。 */
     val isConfigured: Boolean
@@ -144,6 +146,7 @@ data class ImaConfig(
         const val DEFAULT_ASR_MODEL = "FunAudioLLM/SenseVoiceSmall"
         const val DEFAULT_DOUBAO_WS_URL = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream"
         const val DEFAULT_DOUBAO_RESOURCE_ID = "volc.seedasr.sauc.duration"
+        const val DEFAULT_UPLOAD_DELAY_SECONDS = 60
     }
 }
 
@@ -312,6 +315,8 @@ class ImaSettings private constructor(context: Context) {
         doubaoAppId = prefs.getString(KEY_DOUBAO_APP_ID, "").orEmpty(),
         doubaoAccessToken = prefs.getString(KEY_DOUBAO_ACCESS_TOKEN, "").orEmpty(),
         saveToPublicMusic = prefs.getBoolean(KEY_SAVE_TO_PUBLIC_MUSIC, true),
+        privacyMode = prefs.getBoolean(KEY_PRIVACY_MODE, false),
+        uploadDelaySeconds = prefs.getInt(KEY_UPLOAD_DELAY_SECONDS, ImaConfig.DEFAULT_UPLOAD_DELAY_SECONDS),
     )
 
     private fun save(config: ImaConfig) {
@@ -336,6 +341,8 @@ class ImaSettings private constructor(context: Context) {
             putString(KEY_DOUBAO_APP_ID, config.doubaoAppId)
             putString(KEY_DOUBAO_ACCESS_TOKEN, config.doubaoAccessToken)
             putBoolean(KEY_SAVE_TO_PUBLIC_MUSIC, config.saveToPublicMusic)
+            putBoolean(KEY_PRIVACY_MODE, config.privacyMode)
+            putInt(KEY_UPLOAD_DELAY_SECONDS, config.uploadDelaySeconds)
             apply()
         }
     }
@@ -395,5 +402,7 @@ class ImaSettings private constructor(context: Context) {
         private const val KEY_DOUBAO_APP_ID = "doubao_app_id"
         private const val KEY_DOUBAO_ACCESS_TOKEN = "doubao_access_token"
         private const val KEY_SAVE_TO_PUBLIC_MUSIC = "save_to_public_music"
+        private const val KEY_PRIVACY_MODE = "privacy_mode"
+        private const val KEY_UPLOAD_DELAY_SECONDS = "upload_delay_seconds"
     }
 }

@@ -68,23 +68,29 @@ class ImaUploader private constructor(
 
     /**
      * 加入上传队列，串行执行。
-     * - 未开启自动上传或配置不完整时直接返回。
+     * - 自动上传（[manual] = false）：未开启自动上传或开启了隐私模式时直接返回。
+     * - 手动重传（[manual] = true）：无视自动上传与隐私模式开关，只要配置完整即执行上传。
      * - 多次调用会排队，前一个完成（成功/失败）后才开始下一个。
      * - 进度与结果通过 [ImaUploadStateStore] 暴露给 UI。
      *
      * @param overrideFolderId 非空时，本次上传使用此 folder_id 而非 [ImaConfig.currentFolderId]，
-     *                         用于灵感记录功能把录音上传到独立的灵感文件夹。
+     *                         用于灵感记录功能或历史录音按原归属文件夹手动重传。
      *                         空串表示上传到知识库根目录。
+     * @param manual true 表示用户主动触发（如长按「重新上传」或弹窗/通知主动点立即上传）。
      */
-    fun enqueueUpload(file: File, overrideFolderId: String? = null) {
+    fun enqueueUpload(
+        file: File,
+        overrideFolderId: String? = null,
+        manual: Boolean = false,
+    ) {
         val config = settings.config.value
-        // 重构后知识库固定为一个，仅 folder_id 可被覆盖（灵感模式上传到灵感文件夹）
+        // 重构后知识库固定为一个，仅 folder_id 可被覆盖
         val effectiveConfig = if (overrideFolderId != null) {
             config.copy(currentFolderId = overrideFolderId)
         } else {
             config
         }
-        if (!effectiveConfig.enabled) return
+        if (!manual && (!effectiveConfig.enabled || effectiveConfig.privacyMode)) return
         if (!effectiveConfig.isConfigured) {
             ImaUploadStateStore.get(context).set(
                 ImaUploadStatus.Failed(
@@ -112,13 +118,13 @@ class ImaUploader private constructor(
         // 诊断日志：把实际使用的配置打出来（KB ID / folder ID 用引号包裹并标注长度，
         // 用于暴露首尾空白、不可见字符等常见复制粘贴问题）
         logD(
-            "enqueueUpload start: file=${file.name} size=${file.length()} mode=${effectiveConfig.uploadMode.key}\n" +
+            "enqueueUpload start: file=${file.name} size=${file.length()} mode=${effectiveConfig.uploadMode.key} manual=$manual\n" +
                 "  clientId=\"${effectiveConfig.clientId}\" (len=${effectiveConfig.clientId.length}, trimmed=${effectiveConfig.clientId.trim().length})\n" +
                 "  apiKey provided=${effectiveConfig.apiKey.isNotBlank()} (len=${effectiveConfig.apiKey.length}, trimmed=${effectiveConfig.apiKey.trim().length})\n" +
                 "  knowledgeBaseId=\"${effectiveConfig.knowledgeBaseId}\" (len=${effectiveConfig.knowledgeBaseId.length}, trimmed=${effectiveConfig.knowledgeBaseId.trim().length})\n" +
                 "  currentFolderId=\"${effectiveConfig.currentFolderId}\" (len=${effectiveConfig.currentFolderId.length})\n" +
                 "  kbIdHasLeadingOrTrailingWhitespace=${effectiveConfig.knowledgeBaseId != effectiveConfig.knowledgeBaseId.trim()}" +
-                if (overrideFolderId != null) "\n  overrideFolderId=$overrideFolderId (灵感上传)" else ""
+                if (overrideFolderId != null) "\n  overrideFolderId=$overrideFolderId" else ""
         )
         scope.launch {
             uploadMutex.withLock {
@@ -464,8 +470,9 @@ class ImaUploader private constructor(
     }
 
     /**
-     * 基于录音文件名与转写文本构造规范的 IMA Markdown 笔记标题与正文，
-     * 便于个人检索与其他 Agent 直接读取上下文。
+     * 基于录音文件名与转写文本构造规范的 IMA Markdown 笔记标题与正文：
+     * - 新版统一命名 `yy-MM-dd_HHmm-HHmm_备注或日常.m4a`：笔记标题直接与本地/音频名完全统一（去掉 `.m4a` 后缀）；
+     * - 旧版 `REC_yyyyMMdd_HHmmss...` 文件：向下兼容原有标题格式。
      */
     private fun buildTranscriptNote(
         file: File,
@@ -473,10 +480,32 @@ class ImaUploader private constructor(
         config: ImaConfig,
     ): Pair<String, String> {
         val stem = file.name.removeSuffix(".m4a")
+        val folderName = resolveFolderName(config)
+
+        val unifiedRegex = Regex("^(\\d{2})-(\\d{2})-(\\d{2})_(\\d{2})(\\d{2})-(\\d{2})(\\d{2})_(.+)$")
+        val unifiedMatch = unifiedRegex.matchEntire(stem)
+        if (unifiedMatch != null) {
+            val (yy, mm, dd, sh, sm, eh, em, _) = unifiedMatch.destructured
+            val title = stem
+            val timeRange = "20$yy-$mm-$dd $sh:$sm - $eh:$em"
+            val markdown = buildString {
+                append("# ").append(title).append("\n\n")
+                append("> 录音时段：").append(timeRange).append("\n")
+                if (folderName.isNotBlank()) {
+                    append("> 归属分类：").append(folderName).append("\n")
+                }
+                append("> 转写引擎：").append(config.asrEngine.label).append("\n")
+                append("> 原始文件：").append(file.name).append("\n\n")
+                append(transcript.trim())
+                append("\n")
+            }
+            return title to markdown
+        }
+
         val folderIdx = stem.lastIndexOf("_f")
         val baseWithoutFolder = if (folderIdx >= 0) stem.substring(0, folderIdx) else stem
 
-        // 尝试解析 REC_yyyyMMdd_HHmmss[_locationLabel]
+        // 兼容旧版 REC_yyyyMMdd_HHmmss[_locationLabel]
         val regex = Regex("^REC_(\\d{4})(\\d{2})(\\d{2})_(\\d{2})(\\d{2})(\\d{2})(?:_(.+))?$")
         val match = regex.matchEntire(baseWithoutFolder)
         val shortTime: String
@@ -494,7 +523,6 @@ class ImaUploader private constructor(
             locationLabel = ""
         }
 
-        val folderName = resolveFolderName(config)
         val isInspiration = config.inspirationFolderId.isNotBlank() &&
             config.currentFolderId == config.inspirationFolderId
         val suffix = if (isInspiration) "灵感文稿" else "录音文稿"
